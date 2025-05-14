@@ -325,7 +325,7 @@ app.get('/report', authMiddleware, async (req, res) => {
         }
         if (clocks.length) {
             for (let i = 0; i < clocks.length; i++) {
-                const tipo = i % 2 === 0 ? `Entrada ${Math.floor(i/2)+1}` : `Saída ${Math.ceil(i/2)}`;
+                const tipo = i % 2 === 0 ? `Entrada ${Math.floor(i / 2) + 1}` : `Saída ${Math.ceil(i / 2)}`;
                 reportText += `${clocks[i]} - ${tipo}\n`;
             }
         }
@@ -351,7 +351,7 @@ app.get('/report', authMiddleware, async (req, res) => {
     }
     const workedHours = msToHHMM(totalWorkedMs);
     const negativeHours = msToHHMM(negativeMs);
-    const period = `${dates[0].split('-').reverse().join('/')} - ${dates[dates.length-1].split('-').reverse().join('/')}`;
+    const period = `${dates[0].split('-').reverse().join('/')} - ${dates[dates.length - 1].split('-').reverse().join('/')}`;
     const daysQuantity = dates.length;
     const periodBusinessDays = businessDays;
     const periodBusinesshours = businessHours;
@@ -379,7 +379,11 @@ app.get('/report', authMiddleware, async (req, res) => {
 });
 
 async function openBrowser() {
-    const browser = await puppeteer.launch({ headless: process.env.HEADLESS === 'true', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const browser = await puppeteer.launch({
+        executablePath: '/usr/bin/chromium',
+        headless: process.env.HEADLESS === 'true',
+        args: ['--no-sandbox', '--disable-setuid-sandbox']
+    });
     logger.info('Browser launched');
 
     return browser;
