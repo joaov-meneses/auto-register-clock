@@ -381,7 +381,7 @@ app.get('/report', authMiddleware, async (req, res) => {
 async function openBrowser() {
     const browser = await puppeteer.launch({
         executablePath: '/usr/bin/chromium',
-        headless: process.env.HEADLESS === 'true',
+        headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
     logger.info('Browser launched');
