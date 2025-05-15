@@ -3,7 +3,7 @@ const router = express.Router();
 const logger = require('../config/logger');
 const authMiddleware = require('../middlewares/auth');
 const { openBrowser, openLgPage, registerPonto } = require('../services/puppeteer');
-const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob } = require('../services/scheduler');
+const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob, getActiveSchedules } = require('../services/scheduler');
 const { isBRDateFormat, toAmericanFormat, generateReport } = require('../services/report');
 const { v4: uuidv4 } = require('uuid');
 
@@ -176,6 +176,58 @@ router.post('/schedule', authMiddleware, async (req, res) => {
     } catch (error) {
         logger.error(`Error scheduling clock-in/out: ${error.message}`);
         res.status(500).json({ error: 'Error scheduling clock-in/out' });
+    }
+});
+
+/**
+ * @swagger
+ * /schedules:
+ *   get:
+ *     summary: List all active schedules
+ *     description: This endpoint returns a list of all active scheduled jobs.
+ *     tags:
+ *       - Schedules
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: List of active schedules
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: array
+ *               items:
+ *                 type: object
+ *                 properties:
+ *                   scheduleId:
+ *                     type: string
+ *                     example: "123e4567-e89b-12d3-a456-426614174000"
+ *                   scheduledDate:
+ *                     type: string
+ *                     format: date-time
+ *                     example: "2024-02-20T09:00:00.000Z"
+ *                   createdAt:
+ *                     type: string
+ *                     format: date-time
+ *                     example: "2024-02-19T15:30:00.000Z"
+ *       401:
+ *         description: Unauthorized
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Unauthorized
+ */
+router.get('/schedules', authMiddleware, async (req, res) => {
+    try {
+        const schedules = await getActiveSchedules();
+        res.status(200).json(schedules);
+    } catch (error) {
+        logger.error(`Error getting schedules: ${error.message}`);
+        res.status(500).json({ error: 'Error getting schedules' });
     }
 });
 

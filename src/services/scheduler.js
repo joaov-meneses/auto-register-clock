@@ -1,54 +1,124 @@
 const schedule = require('node-schedule');
 const logger = require('../config/logger');
 const { openBrowser, openLgPage, registerPonto } = require('./puppeteer');
+const { getCollection } = require('./database');
 
 const scheduledJobs = new Map();
 
 function convertToBrasiliaTime(date) {
-    const brasiliaDate = new Date(date);
-    brasiliaDate.setHours(brasiliaDate.getHours() + 3);
-    return brasiliaDate;
+    return new Date(date.getTime() + (3 * 60 * 60 * 1000));
 }
 
 function formatDateToISO(date) {
     return date.toISOString();
 }
 
+function formatDateToBR(date) {
+    const brDate = convertToBrasiliaTime(date);
+    const day = String(brDate.getDate()).padStart(2, '0');
+    const month = String(brDate.getMonth() + 1).padStart(2, '0');
+    const year = brDate.getFullYear();
+    const hours = String(brDate.getHours()).padStart(2, '0');
+    const minutes = String(brDate.getMinutes()).padStart(2, '0');
+    return `${day}/${month}/${year} ${hours}:${minutes}`;
+}
+
+async function getActiveSchedules() {
+    const schedules = [];
+    for (const [scheduleId, job] of scheduledJobs.entries()) {
+        const nextInvocation = job.nextInvocation();
+        schedules.push({
+            scheduleId,
+            formattedBrDate: formatDateToBR(nextInvocation),
+            scheduledDate: nextInvocation,
+            createdAt: nextInvocation
+        });
+    }
+    return schedules;
+}
+
+async function loadScheduledJobs() {
+    try {
+        const collection = await getCollection('schedules');
+        const schedules = await collection.find({}).toArray();
+
+        for (const scheduleInfo of schedules) {
+            const job = await runClockSchedule(scheduleInfo);
+            scheduledJobs.set(scheduleInfo.scheduleId, job);
+            logger.info(`Loaded scheduled job: ${scheduleInfo.scheduleId} for ${scheduleInfo.scheduledDate}`);
+        }
+    } catch (error) {
+        logger.error(`Error loading scheduled jobs: ${error.message}`);
+    }
+}
+
 async function scheduleJob(scheduledDate, scheduleId) {
-    const job = schedule.scheduleJob(scheduledDate, async () => {
-        logger.info(`Executing scheduled clock-in/out at ${scheduledDate}`);
+    try {
+        const collection = await getCollection('schedules');
+
+        let scheduleInfo = await collection.findOne({ scheduleId });
+        if (!scheduleInfo) {
+            scheduleInfo = {
+                scheduleId,
+                formattedBrDate: formatDateToBR(scheduledDate),
+                scheduledDate,
+                createdAt: new Date()
+            }
+            await collection.insertOne(scheduleInfo);
+        }
+
+        const job = await runClockSchedule(scheduleInfo);
+
+        scheduledJobs.set(scheduleId, job);
+        logger.info(`Scheduled job created: ${scheduleId} for ${scheduleInfo.formattedBrDate}`);
+        return job;
+    } catch (error) {
+        logger.error(`Error scheduling job: ${error.message}`);
+        throw error;
+    }
+}
+
+async function runClockSchedule(scheduleInfo) {
+    return schedule.scheduleJob(scheduleInfo.scheduledDate, async () => {
+        logger.info(`Executing scheduled job: ${scheduleInfo.scheduleId}`);
         try {
             const browser = await openBrowser();
             const lgPage = await openLgPage(browser);
             await registerPonto(lgPage);
-            await lgPage.close();
             await browser.close();
-            logger.info('Scheduled clock-in/out completed successfully');
+            logger.info(`Scheduled job completed: ${scheduleInfo.scheduleId}`);
         } catch (error) {
-            logger.error(`Error executing scheduled clock-in/out: ${error.message}`);
+            logger.error(`Error executing scheduled job: ${error.message}`);
         } finally {
-            scheduledJobs.delete(scheduleId);
+            await cancelJob(scheduleInfo.scheduleId);
         }
     });
-
-    scheduledJobs.set(scheduleId, job);
-    return job;
 }
 
 async function cancelJob(scheduleId) {
-    const job = scheduledJobs.get(scheduleId);
-    if (!job) {
-        return false;
-    }
+    try {
+        const job = scheduledJobs.get(scheduleId);
+        if (job) {
+            job.cancel();
+            scheduledJobs.delete(scheduleId);
 
-    job.cancel();
-    scheduledJobs.delete(scheduleId);
-    return true;
+            const collection = await getCollection('schedules');
+            await collection.deleteOne({ scheduleId });
+
+            logger.info(`Scheduled job cancelled: ${scheduleId}`);
+        }
+        return true;
+    } catch (error) {
+        logger.error(`Error cancelling job: ${error.message}`);
+        throw error;
+    }
 }
 
 module.exports = {
     convertToBrasiliaTime,
     formatDateToISO,
     scheduleJob,
-    cancelJob
+    cancelJob,
+    loadScheduledJobs,
+    getActiveSchedules
 }; 
