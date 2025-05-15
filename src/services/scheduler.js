@@ -14,11 +14,12 @@ function formatDateToISO(date) {
 }
 
 function formatDateToBR(date) {
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
+    const brDate = new Date(date.getTime() - (3 * 60 * 60 * 1000));
+    const day = String(brDate.getDate()).padStart(2, '0');
+    const month = String(brDate.getMonth() + 1).padStart(2, '0');
+    const year = brDate.getFullYear();
+    const hours = String(brDate.getHours()).padStart(2, '0');
+    const minutes = String(brDate.getMinutes()).padStart(2, '0');
     return `${day}/${month}/${year} ${hours}:${minutes}`;
 }
 
