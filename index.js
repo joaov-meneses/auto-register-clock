@@ -3,10 +3,14 @@ const winston = require('winston');
 const puppeteer = require('puppeteer');
 const swaggerUi = require('swagger-ui-express');
 const swaggerJsdoc = require('swagger-jsdoc');
+const schedule = require('node-schedule');
+const { v4: uuidv4 } = require('uuid');
 require('dotenv').config();
 
 const app = express();
 app.use(express.json());
+
+const scheduledJobs = new Map();
 
 const swaggerOptions = {
     definition: {
@@ -116,6 +120,184 @@ app.post('/clock', authMiddleware, async (req, res) => {
     } catch (error) {
         logger.error(`Error on POST /clock: ${error.message}`);
         res.status(500).json({ error: 'Error registering clock-in' });
+    }
+});
+
+/**
+ * @swagger
+ * /schedule:
+ *   post:
+ *     summary: Schedule clock-in/out
+ *     description: This endpoint schedules the clock-in/out for the user.
+ *     tags:
+ *       - Clock
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               timestamp:
+ *                 type: string
+ *                 format: date-time
+ *                 description: The date and time when the clock-in/out should be executed
+ *     responses:
+ *       200:
+ *         description: Clock-in scheduled successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                   example: Clock-in scheduled successfully
+ *                 scheduledTime:
+ *                   type: string
+ *                   format: date-time
+ *                   example: "2024-03-20T10:00:00Z"
+ *                 scheduleId:
+ *                   type: string
+ *                   example: "2024-03-20T10:00:00Z"
+ *       400:
+ *         description: Invalid timestamp
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Invalid timestamp
+ *       401:
+ *         description: Unauthorized
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Unauthorized
+ *       500:
+ *         description: Error scheduling clock-in
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Error scheduling clock-in
+ */
+app.post('/schedule', authMiddleware, async (req, res) => {
+    logger.info('Received POST /schedule request');
+    try {
+        const { timestamp } = req.body;
+
+        if (!timestamp) {
+            logger.error('No timestamp provided in request');
+            return res.status(400).json({ error: 'Timestamp is required' });
+        }
+
+        const scheduledDate = new Date(timestamp);
+        
+        if (isNaN(scheduledDate.getTime())) {
+            logger.error('Invalid timestamp provided');
+            return res.status(400).json({ error: 'Invalid timestamp format' });
+        }
+
+        const brasiliaDate = convertToBrasiliaTime(scheduledDate);
+        
+        if (brasiliaDate < new Date()) {
+            logger.error('Attempted to schedule in the past');
+            return res.status(400).json({ error: 'Cannot schedule in the past' });
+        }
+
+        const scheduleId = uuidv4();
+        const job = await scheduleJob(brasiliaDate, scheduleId);
+
+        logger.info(`Clock-in/out scheduled for ${brasiliaDate.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`);
+        res.status(200).json({
+            message: 'Clock-in/out scheduled successfully',
+            scheduledTime: formatDateToISO(brasiliaDate),
+            scheduleId: scheduleId,
+            localTime: brasiliaDate.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+        });
+    } catch (error) {
+        logger.error(`Error scheduling clock-in/out: ${error.message}`);
+        res.status(500).json({ error: 'Error scheduling clock-in/out' });
+    }
+});
+
+/**
+ * @swagger
+ * /schedule/{scheduleId}:
+ *   delete:
+ *     summary: Cancel scheduled clock-in/out
+ *     description: This endpoint cancels a previously scheduled clock-in/out.
+ *     tags:
+ *       - Clock
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: scheduleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The ID of the scheduled job to cancel
+ *     responses:
+ *       200:
+ *         description: Job cancelled successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                   example: Job cancelled successfully
+ *       404:
+ *         description: Job not found
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Job not found
+ *       401:
+ *         description: Unauthorized
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   example: Unauthorized
+ */
+app.delete('/schedule/:scheduleId', authMiddleware, async (req, res) => {
+    const { scheduleId } = req.params;
+    logger.info(`Received DELETE /schedule/${scheduleId} request`);
+
+    try {
+        const success = await cancelJob(scheduleId);
+        if (!success) {
+            logger.warn(`Job ${scheduleId} not found for cancellation`);
+            return res.status(404).json({ error: 'Job not found' });
+        }
+
+        logger.info(`Job ${scheduleId} cancelled successfully`);
+        res.status(200).json({ message: 'Job cancelled successfully' });
+    } catch (error) {
+        logger.error(`Error cancelling job ${scheduleId}: ${error.message}`);
+        res.status(500).json({ error: 'Error cancelling job' });
     }
 });
 
@@ -378,9 +560,41 @@ app.get('/report', authMiddleware, async (req, res) => {
     });
 });
 
+async function scheduleJob(scheduledDate, scheduleId) {
+    const job = schedule.scheduleJob(scheduledDate, async () => {
+        logger.info(`Executing scheduled clock-in/out at ${scheduledDate}`);
+        try {
+            const browser = await openBrowser();
+            const lgPage = await openLgPage(browser);
+            await registerPonto(lgPage);
+            await lgPage.close();
+            await browser.close();
+            logger.info('Scheduled clock-in/out completed successfully');
+        } catch (error) {
+            logger.error(`Error executing scheduled clock-in/out: ${error.message}`);
+        } finally {
+            scheduledJobs.delete(scheduleId);
+        }
+    });
+
+    scheduledJobs.set(scheduleId, job);
+    return job;
+}
+
+async function cancelJob(scheduleId) {
+    const job = scheduledJobs.get(scheduleId);
+    if (!job) {
+        return false;
+    }
+
+    job.cancel();
+    scheduledJobs.delete(scheduleId);
+    return true;
+}
+
 async function openBrowser() {
     const browser = await puppeteer.launch({
-        executablePath: '/usr/bin/chromium',
+        //executablePath: '/usr/bin/chromium',
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
@@ -474,6 +688,16 @@ function sumWorkedHours(times, returnMs = false) {
     const text = `${String(totalHours).padStart(2, '0')}:${String(totalMinutes).padStart(2, '0')}`;
     if (returnMs) return { text, ms: totalMs };
     return text;
+}
+
+function convertToBrasiliaTime(date) {
+    const brasiliaDate = new Date(date);
+    brasiliaDate.setHours(brasiliaDate.getHours() + 3);
+    return brasiliaDate;
+}
+
+function formatDateToISO(date) {
+    return date.toISOString();
 }
 
 const PORT = process.env.PORT || 3000;
