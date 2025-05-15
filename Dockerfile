@@ -38,4 +38,4 @@ RUN npm install
 EXPOSE 3000
 
 # Inicia app
-CMD ["node", "index.js"]
+CMD ["node", "src/app.js"]
