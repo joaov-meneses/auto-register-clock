@@ -7,10 +7,10 @@
     "puppeteer": "^24.7.2",
     "swagger-jsdoc": "^6.2.8",
     "swagger-ui-express": "^5.0.1",
-    "uuid": "^11.1.0",
+    "uuid": "^9.0.1",
     "winston": "^3.17.0"
   },
   "scripts": {
-    "start": "node index.js"
+    "start": "node src/app.js"
   }
 }

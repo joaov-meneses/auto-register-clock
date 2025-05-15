@@ -3,9 +3,10 @@ node_modules/
 
 # Environment variables
 .env
+BKP/
 
 # Logs
-logs
+logs/
 *.log
 npm-debug.log*
 
