@@ -14,12 +14,11 @@ function formatDateToISO(date) {
 }
 
 function formatDateToBR(date) {
-    const brDate = convertToBrasiliaTime(date);
-    const day = String(brDate.getDate()).padStart(2, '0');
-    const month = String(brDate.getMonth() + 1).padStart(2, '0');
-    const year = brDate.getFullYear();
-    const hours = String(brDate.getHours()).padStart(2, '0');
-    const minutes = String(brDate.getMinutes()).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const year = date.getFullYear();
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
     return `${day}/${month}/${year} ${hours}:${minutes}`;
 }
 
@@ -41,7 +40,7 @@ async function loadScheduledJobs() {
     try {
         const collection = await getCollection('schedules');
         const schedules = await collection.find({}).toArray();
-
+        
         for (const scheduleInfo of schedules) {
             const job = await runClockSchedule(scheduleInfo);
             scheduledJobs.set(scheduleInfo.scheduleId, job);
@@ -55,7 +54,7 @@ async function loadScheduledJobs() {
 async function scheduleJob(scheduledDate, scheduleId) {
     try {
         const collection = await getCollection('schedules');
-
+        
         let scheduleInfo = await collection.findOne({ scheduleId });
         if (!scheduleInfo) {
             scheduleInfo = {
@@ -101,10 +100,10 @@ async function cancelJob(scheduleId) {
         if (job) {
             job.cancel();
             scheduledJobs.delete(scheduleId);
-
+            
             const collection = await getCollection('schedules');
             await collection.deleteOne({ scheduleId });
-
+            
             logger.info(`Scheduled job cancelled: ${scheduleId}`);
         }
         return true;
