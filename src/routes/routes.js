@@ -73,7 +73,7 @@ router.post('/clock', authMiddleware, async (req, res) => {
  *     summary: Schedule clock-in/out
  *     description: This endpoint schedules the clock-in/out for the user.
  *     tags:
- *       - Clock
+ *       - Schedule
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -186,7 +186,7 @@ router.post('/schedule', authMiddleware, async (req, res) => {
  *     summary: List all active schedules
  *     description: This endpoint returns a list of all active scheduled jobs.
  *     tags:
- *       - Schedules
+ *       - Schedule
  *     security:
  *       - bearerAuth: []
  *     responses:
@@ -238,7 +238,7 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *     summary: Cancel scheduled clock-in/out
  *     description: This endpoint cancels a previously scheduled clock-in/out.
  *     tags:
- *       - Clock
+ *       - Schedule
  *     security:
  *       - bearerAuth: []
  *     parameters:
