@@ -2,6 +2,7 @@ const schedule = require('node-schedule');
 const logger = require('../config/logger');
 const { openBrowser, openLgPage, registerPonto } = require('./puppeteer');
 const { getCollection } = require('./database');
+const { v4: uuidv4 } = require('uuid');
 
 const scheduledJobs = new Map();
 
@@ -41,7 +42,7 @@ async function loadScheduledJobs() {
     try {
         const collection = await getCollection('schedules');
         const schedules = await collection.find({}).toArray();
-        
+
         for (const scheduleInfo of schedules) {
             const job = await runClockSchedule(scheduleInfo);
             scheduledJobs.set(scheduleInfo.scheduleId, job);
@@ -55,12 +56,12 @@ async function loadScheduledJobs() {
 async function scheduleJob(scheduledDate, scheduleId) {
     try {
         const collection = await getCollection('schedules');
-        
+
         let scheduleInfo = await collection.findOne({ scheduleId });
         if (!scheduleInfo) {
             scheduleInfo = {
                 scheduleId,
-                formattedBrDate: formatDateToBR(scheduledDate),
+                formattedBrDate: scheduledDate.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
                 scheduledDate,
                 createdAt: new Date()
             }
@@ -101,15 +102,167 @@ async function cancelJob(scheduleId) {
         if (job) {
             job.cancel();
             scheduledJobs.delete(scheduleId);
-            
+
             const collection = await getCollection('schedules');
             await collection.deleteOne({ scheduleId });
-            
+
             logger.info(`Scheduled job cancelled: ${scheduleId}`);
         }
         return true;
     } catch (error) {
         logger.error(`Error cancelling job: ${error.message}`);
+        throw error;
+    }
+}
+
+function parseDate(dateStr) {
+    const [day, month, year] = dateStr.split('/');
+    return new Date(year, month - 1, day);
+}
+
+function isWeekend(date) {
+    const day = date.getDay();
+    return day === 0 || day === 6;
+}
+
+function isBlacklisted(date, blackList) {
+    const dayMonth = `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`;
+    return blackList.includes(dayMonth);
+}
+
+
+function calculateWorkingHours(entry1, exit1, entry2, exit2) {
+    const firstPeriod = (new Date(exit1) - new Date(entry1)) / (1000 * 60 * 60);
+    const secondPeriod = (new Date(exit2) - new Date(entry2)) / (1000 * 60 * 60);
+    return firstPeriod + secondPeriod;
+}
+
+function generateDailySchedule(date, dailyWorkingHours, enableRandomTimes) {
+    const [targetHours, targetMinutes] = dailyWorkingHours.split(':').map(Number);
+    const targetTotalMinutes = targetHours * 60 + targetMinutes;
+    
+    const dateStr = date.toISOString().split('T')[0];
+    
+    if (enableRandomTimes) {
+        let attempts = 0;
+        const maxAttempts = 10;
+        
+        while (attempts < maxAttempts) {
+            const firstEntryHour = 8 + Math.floor(Math.random() * 2);
+            const firstEntryMinute = Math.floor(Math.random() * 30);
+            
+            const firstEntry = new Date(`${dateStr}T${String(firstEntryHour).padStart(2, '0')}:${String(firstEntryMinute).padStart(2, '0')}:00`);
+            
+            const firstPeriodMinutes = Math.floor(targetTotalMinutes * 0.4);
+            const firstExit = new Date(firstEntry.getTime() + firstPeriodMinutes * 60000);
+            
+            const lunchBreak = 60 + Math.floor(Math.random() * 30);
+            const secondEntry = new Date(firstExit.getTime() + lunchBreak * 60000);
+            
+            const secondPeriodMinutes = targetTotalMinutes - firstPeriodMinutes;
+            const secondExit = new Date(secondEntry.getTime() + secondPeriodMinutes * 60000);
+            
+            const totalWorkingHours = calculateWorkingHours(firstEntry, firstExit, secondEntry, secondExit);
+            const totalWorkingMinutes = totalWorkingHours * 60;
+            
+            if (Math.abs(totalWorkingMinutes - targetTotalMinutes) <= 10) {
+                logger.info(`Generated schedule with ${totalWorkingMinutes} minutes (target: ${targetTotalMinutes})`);
+                return [firstEntry, firstExit, secondEntry, secondExit];
+            }
+            
+            attempts++;
+        }
+        
+        logger.warn(`Could not generate exact working hours after ${maxAttempts} attempts, using default schedule`);
+        return generateDefaultSchedule(dateStr);
+    } else {
+        return generateDefaultSchedule(dateStr);
+    }
+}
+
+function generateDefaultSchedule(dateStr) {
+    const firstEntry = new Date(`${dateStr}T09:00:00`);
+    const firstExit = new Date(`${dateStr}T12:00:00`);
+    const secondEntry = new Date(`${dateStr}T13:00:00`);
+    const secondExit = new Date(`${dateStr}T18:00:00`);
+    
+    return [firstEntry, firstExit, secondEntry, secondExit];
+}
+
+async function scheduleBulkJobs(scheduleData) {
+    try {
+        const startDate = parseDate(scheduleData.startDate);
+        const endDate = parseDate(scheduleData.endDate);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        if (endDate < today) {
+            throw new Error('End date cannot be in the past');
+        }
+
+        const actualStartDate = startDate < today ? today : startDate;
+        const scheduledJobs = [];
+
+        for (let date = new Date(actualStartDate); date <= endDate; date.setDate(date.getDate() + 1)) {
+            if (!scheduleData.enableWeekends && isWeekend(date)) {
+                continue;
+            }
+
+            if (isBlacklisted(date, scheduleData.blackList)) {
+                continue;
+            }
+
+            const [firstEntry, firstExit, secondEntry, secondExit] = generateDailySchedule(
+                date,
+                scheduleData.dailyWorkingHours,
+                scheduleData.enableRandomTimes
+            );
+
+            const scheduleId1 = uuidv4();
+            const scheduleId2 = uuidv4();
+            const scheduleId3 = uuidv4();
+            const scheduleId4 = uuidv4();
+
+            
+
+            await scheduleJob(firstEntry, scheduleId1);
+            await scheduleJob(firstExit, scheduleId2);
+            await scheduleJob(secondEntry, scheduleId3);
+            await scheduleJob(secondExit, scheduleId4);
+
+            scheduledJobs.push(
+                {
+                    scheduleId: scheduleId1,
+                    date: firstEntry.toISOString(),
+                    type: 'entry'
+                },
+                {
+                    scheduleId: scheduleId2,
+                    date: firstExit.toISOString(),
+                    type: 'exit'
+                },
+                {
+                    scheduleId: scheduleId3,
+                    date: secondEntry.toISOString(),
+                    type: 'entry'
+                },
+                {
+                    scheduleId: scheduleId4,
+                    date: secondExit.toISOString(),
+                    type: 'exit'
+                }
+            );
+
+            logger.info(`Bulk schedule created for date: ${date.toISOString()}`);
+        }
+
+        return {
+            success: true,
+            message: 'Bulk scheduling completed successfully',
+            scheduledJobs
+        };
+    } catch (error) {
+        logger.error(`Error in bulk scheduling: ${error.message}`);
         throw error;
     }
 }
@@ -120,5 +273,6 @@ module.exports = {
     scheduleJob,
     cancelJob,
     loadScheduledJobs,
-    getActiveSchedules
+    getActiveSchedules,
+    scheduleBulkJobs
 }; 

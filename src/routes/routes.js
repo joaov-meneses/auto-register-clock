@@ -3,7 +3,7 @@ const router = express.Router();
 const logger = require('../config/logger');
 const authMiddleware = require('../middlewares/auth');
 const { openBrowser, openLgPage, registerPonto } = require('../services/puppeteer');
-const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob, getActiveSchedules } = require('../services/scheduler');
+const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob, getActiveSchedules, scheduleBulkJobs } = require('../services/scheduler');
 const { isBRDateFormat, toAmericanFormat, generateReport } = require('../services/report');
 const { v4: uuidv4 } = require('uuid');
 
@@ -447,6 +447,131 @@ router.get('/report', authMiddleware, async (req, res) => {
     } catch (error) {
         logger.error(`Error generating report: ${error.message}`);
         res.status(500).json({ error: 'Error generating report' });
+    }
+});
+
+/**
+ * @swagger
+ * /schedule/bulk:
+ *   post:
+ *     summary: Create multiple schedule jobs for a date range
+ *     tags: [Schedule]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - startDate
+ *               - endDate
+ *               - enableWeekends
+ *               - enableRandomTimes
+ *               - dailyWorkingHours
+ *             properties:
+ *               startDate:
+ *                 type: string
+ *                 format: date
+ *                 example: "19/05/2025"
+ *                 description: Start date in DD/MM/YYYY format
+ *               endDate:
+ *                 type: string
+ *                 format: date
+ *                 example: "15/06/2025"
+ *                 description: End date in DD/MM/YYYY format
+ *               enableWeekends:
+ *                 type: boolean
+ *                 example: false
+ *                 description: Whether to enable scheduling on weekends
+ *               enableRandomTimes:
+ *                 type: boolean
+ *                 example: true
+ *                 description: Whether to generate random times within the working hours
+ *               dailyWorkingHours:
+ *                 type: string
+ *                 example: "09:36"
+ *                 description: Daily working hours in HH:mm format
+ *               blackList:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *                 example: ["26/05", "27/05", "28/05", "29/05", "30/05"]
+ *                 description: List of dates to exclude from scheduling in DD/MM format
+ *     responses:
+ *       200:
+ *         description: Successfully created bulk schedules
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: "Bulk scheduling completed successfully"
+ *                 scheduledJobs:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       scheduleId:
+ *                         type: string
+ *                         example: "123e4567-e89b-12d3-a456-426614174000"
+ *                       date:
+ *                         type: string
+ *                         format: date-time
+ *                         example: "2025-05-19T09:36:00.000Z"
+ *       400:
+ *         description: Bad request - Missing required fields
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: false
+ *                 message:
+ *                   type: string
+ *                   example: "Missing required fields: startDate, endDate"
+ *       500:
+ *         description: Internal server error
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: false
+ *                 message:
+ *                   type: string
+ *                   example: "Error message"
+ */
+router.post('/schedule/bulk', async (req, res) => {
+    try {
+        const scheduleData = req.body;
+        
+        const requiredFields = ['startDate', 'endDate', 'enableWeekends', 'enableRandomTimes', 'dailyWorkingHours'];
+        const missingFields = requiredFields.filter(field => scheduleData[field] === undefined);
+        
+        if (missingFields.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: `Missing required fields: ${missingFields.join(', ')}`
+            });
+        }
+
+        const result = await scheduleBulkJobs(scheduleData);
+        res.json(result);
+    } catch (error) {
+        logger.error(`Error in bulk schedule endpoint: ${error.message}`);
+        res.status(500).json({
+            success: false,
+            message: error.message
+        });
     }
 });
 
