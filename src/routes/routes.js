@@ -6,6 +6,7 @@ const { openBrowser, openLgPage, registerPonto } = require('../services/puppetee
 const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob, getActiveSchedules, scheduleBulkJobs } = require('../services/scheduler');
 const { isBRDateFormat, toAmericanFormat, generateReport } = require('../services/report');
 const { v4: uuidv4 } = require('uuid');
+const telegramService = require('../services/telegram');
 
 /**
  * @swagger
@@ -51,8 +52,8 @@ const { v4: uuidv4 } = require('uuid');
  */
 router.post('/clock', authMiddleware, async (req, res) => {
     logger.info('Received POST /clock request');
+    const browser = await openBrowser();
     try {
-        const browser = await openBrowser();
         const lgPage = await openLgPage(browser);
         await registerPonto(lgPage);
         await lgPage.close();
@@ -61,6 +62,7 @@ router.post('/clock', authMiddleware, async (req, res) => {
 
         res.status(200).json({ message: 'Clock-in registered successfully' });
     } catch (error) {
+        await browser.close();
         logger.error(`Error on POST /clock: ${error.message}`);
         res.status(500).json({ error: 'Error registering clock-in' });
     }
@@ -324,6 +326,12 @@ router.delete('/schedule/:scheduleId', authMiddleware, async (req, res) => {
  *           format: date
  *         required: false
  *         description: End date for the report (DD/MM/YYYY). Defaults to today if not provided.
+ *       - in: query
+ *         name: sendTelegram
+ *         schema:
+ *           type: boolean
+ *         required: false
+ *         description: Whether to send the report to Telegram
  *     responses:
  *       200:
  *         description: Report generated successfully
@@ -418,7 +426,7 @@ router.delete('/schedule/:scheduleId', authMiddleware, async (req, res) => {
  *                   example: Unauthorized
  */
 router.get('/report', authMiddleware, async (req, res) => {
-    let { startDate, endDate } = req.query;
+    let { startDate, endDate, sendTelegram } = req.query;
 
     if (!startDate && !endDate) {
         const today = new Date();
@@ -442,7 +450,10 @@ router.get('/report', authMiddleware, async (req, res) => {
     }
 
     try {
-        const report = await generateReport(startDate, endDate);
+        const { report, reportText } = await generateReport(startDate, endDate);
+        if (sendTelegram) {
+            telegramService.sendMessage(reportText);
+        }
         res.status(200).json(report);
     } catch (error) {
         logger.error(`Error generating report: ${error.message}`);
@@ -553,10 +564,10 @@ router.get('/report', authMiddleware, async (req, res) => {
 router.post('/schedule/bulk', async (req, res) => {
     try {
         const scheduleData = req.body;
-        
+
         const requiredFields = ['startDate', 'endDate', 'enableWeekends', 'enableRandomTimes', 'dailyWorkingHours'];
         const missingFields = requiredFields.filter(field => scheduleData[field] === undefined);
-        
+
         if (missingFields.length > 0) {
             return res.status(400).json({
                 success: false,

@@ -1,5 +1,6 @@
 const puppeteer = require('puppeteer');
 const logger = require('../config/logger');
+require('dotenv').config();
 
 async function openBrowser() {
     const browser = await puppeteer.launch({
@@ -20,12 +21,12 @@ async function openLgPage(browser) {
     await page.click('button[data-id="aceitar-cookies"]');
     logger.info('Accepted cookies');
 
-    await page.type('input[name="Login"]', process.env.USERNAME);
+    await page.type('input[name="Login"]', process.env.LG_USERNAME);
     await page.click('span[class="login__botao-pronto"]');
     logger.info('Typed login');
 
     await page.waitForSelector('input[name="Senha"]');
-    await page.type('input[name="Senha"]', process.env.PASSWORD);
+    await page.type('input[name="Senha"]', process.env.LG_PASSWORD);
     logger.info('Typed password');
 
     await page.waitForSelector('button[class="login__botao-continuar btn btn-primary btn-block mt-4"]');

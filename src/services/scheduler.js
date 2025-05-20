@@ -3,6 +3,7 @@ const logger = require('../config/logger');
 const { openBrowser, openLgPage, registerPonto } = require('./puppeteer');
 const { getCollection } = require('./database');
 const { v4: uuidv4 } = require('uuid');
+const telegramService = require('../services/telegram');
 
 const scheduledJobs = new Map();
 
@@ -82,13 +83,17 @@ async function scheduleJob(scheduledDate, scheduleId) {
 async function runClockSchedule(scheduleInfo) {
     return schedule.scheduleJob(scheduleInfo.scheduledDate, async () => {
         logger.info(`Executing scheduled job: ${scheduleInfo.scheduleId}`);
+        const browser = await openBrowser();
         try {
-            const browser = await openBrowser();
             const lgPage = await openLgPage(browser);
             await registerPonto(lgPage);
             await browser.close();
+
+            telegramService.sendMessage(`✅ Ponto registrado com sucesso: ${scheduleInfo.formattedBrDate}`);
             logger.info(`Scheduled job completed: ${scheduleInfo.scheduleId}`);
         } catch (error) {
+            await browser.close();
+            telegramService.sendMessage(`❌ Erro ao registrar ponto: ${error.message}`);
             logger.error(`Error executing scheduled job: ${error.message}`);
         } finally {
             await cancelJob(scheduleInfo.scheduleId);
@@ -140,39 +145,39 @@ function calculateWorkingHours(entry1, exit1, entry2, exit2) {
 function generateDailySchedule(date, dailyWorkingHours, enableRandomTimes) {
     const [targetHours, targetMinutes] = dailyWorkingHours.split(':').map(Number);
     const targetTotalMinutes = targetHours * 60 + targetMinutes;
-    
+
     const dateStr = date.toISOString().split('T')[0];
-    
+
     if (enableRandomTimes) {
         let attempts = 0;
         const maxAttempts = 10;
-        
+
         while (attempts < maxAttempts) {
             const firstEntryHour = 8 + Math.floor(Math.random() * 2);
             const firstEntryMinute = Math.floor(Math.random() * 30);
-            
+
             const firstEntry = new Date(`${dateStr}T${String(firstEntryHour).padStart(2, '0')}:${String(firstEntryMinute).padStart(2, '0')}:00`);
-            
+
             const firstPeriodMinutes = Math.floor(targetTotalMinutes * 0.4);
             const firstExit = new Date(firstEntry.getTime() + firstPeriodMinutes * 60000);
-            
+
             const lunchBreak = 60 + Math.floor(Math.random() * 30);
             const secondEntry = new Date(firstExit.getTime() + lunchBreak * 60000);
-            
+
             const secondPeriodMinutes = targetTotalMinutes - firstPeriodMinutes;
             const secondExit = new Date(secondEntry.getTime() + secondPeriodMinutes * 60000);
-            
+
             const totalWorkingHours = calculateWorkingHours(firstEntry, firstExit, secondEntry, secondExit);
             const totalWorkingMinutes = totalWorkingHours * 60;
-            
+
             if (Math.abs(totalWorkingMinutes - targetTotalMinutes) <= 10) {
                 logger.info(`Generated schedule with ${totalWorkingMinutes} minutes (target: ${targetTotalMinutes})`);
                 return [firstEntry, firstExit, secondEntry, secondExit];
             }
-            
+
             attempts++;
         }
-        
+
         logger.warn(`Could not generate exact working hours after ${maxAttempts} attempts, using default schedule`);
         return generateDefaultSchedule(dateStr);
     } else {
@@ -185,7 +190,7 @@ function generateDefaultSchedule(dateStr) {
     const firstExit = new Date(`${dateStr}T12:00:00`);
     const secondEntry = new Date(`${dateStr}T13:00:00`);
     const secondExit = new Date(`${dateStr}T18:00:00`);
-    
+
     return [firstEntry, firstExit, secondEntry, secondExit];
 }
 
@@ -223,12 +228,10 @@ async function scheduleBulkJobs(scheduleData) {
             const scheduleId3 = uuidv4();
             const scheduleId4 = uuidv4();
 
-            
-
-            await scheduleJob(firstEntry, scheduleId1);
-            await scheduleJob(firstExit, scheduleId2);
-            await scheduleJob(secondEntry, scheduleId3);
-            await scheduleJob(secondExit, scheduleId4);
+            scheduleJob(firstEntry, scheduleId1);
+            scheduleJob(firstExit, scheduleId2);
+            scheduleJob(secondEntry, scheduleId3);
+            scheduleJob(secondExit, scheduleId4);
 
             scheduledJobs.push(
                 {
