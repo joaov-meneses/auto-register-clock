@@ -250,10 +250,13 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *           schema:
  *             type: object
  *             properties:
- *               scheduleIds:
+ *               schedules:
  *                 type: array
  *                 items:
- *                   type: string
+ *                   type: object
+ *                   properties:
+ *                     scheduleId:
+ *                       type: string
  *     responses:
  *       200:
  *         description: Jobs cancelled successfully
@@ -274,7 +277,7 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *               properties:
  *                 error:
  *                   type: string
- *                   example: "Missing required fields: scheduleIds"
+ *                   example: "Missing required fields: schedules"
  *       401:
  *         description: Unauthorized
  *         content:
@@ -287,15 +290,15 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *                   example: Unauthorized
  */
 router.delete('/schedule', authMiddleware, async (req, res) => {
-    const { scheduleIds } = req.body;
-    logger.info(`Received DELETE /schedule request for IDs: ${scheduleIds}`);
+    const { schedules } = req.body;
+    logger.info(`Received DELETE /schedule request for schedules: ${JSON.stringify(schedules)}`);
 
-    if (!Array.isArray(scheduleIds)) {
-        return res.status(400).json({ error: 'scheduleIds must be an array' });
+    if (!Array.isArray(schedules)) {
+        return res.status(400).json({ error: 'schedules must be an array' });
     }
 
     try {
-        const results = await Promise.all(scheduleIds.map(scheduleId => cancelJob(scheduleId)));
+        const results = await Promise.all(schedules.map(schedule => cancelJob(schedule.scheduleId)));
         const success = results.every(result => result === true);
 
         if (!success) {
