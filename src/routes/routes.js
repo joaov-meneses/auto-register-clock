@@ -480,6 +480,8 @@ router.get('/report', authMiddleware, async (req, res) => {
  *   post:
  *     summary: Create multiple schedule jobs for a date range
  *     tags: [Schedule]
+ *     security:
+ *       - bearerAuth: []
  *     requestBody:
  *       required: true
  *       content:
