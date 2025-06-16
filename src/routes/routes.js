@@ -235,7 +235,7 @@ router.get('/schedules', authMiddleware, async (req, res) => {
 
 /**
  * @swagger
- * /schedule/{scheduleId}:
+ * /schedule:
  *   delete:
  *     summary: Cancel scheduled clock-in/out
  *     description: This endpoint cancels a previously scheduled clock-in/out.
@@ -243,16 +243,20 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *       - Schedule
  *     security:
  *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: scheduleId
- *         required: true
- *         schema:
- *           type: string
- *         description: The ID of the scheduled job to cancel
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               scheduleIds:
+ *                 type: array
+ *                 items:
+ *                   type: string
  *     responses:
  *       200:
- *         description: Job cancelled successfully
+ *         description: Jobs cancelled successfully
  *         content:
  *           application/json:
  *             schema:
@@ -260,9 +264,9 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *               properties:
  *                 message:
  *                   type: string
- *                   example: Job cancelled successfully
- *       404:
- *         description: Job not found
+ *                   example: Jobs cancelled successfully
+ *       400:
+ *         description: Bad request - Missing required fields
  *         content:
  *           application/json:
  *             schema:
@@ -270,7 +274,7 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *               properties:
  *                 error:
  *                   type: string
- *                   example: Job not found
+ *                   example: "Missing required fields: scheduleIds"
  *       401:
  *         description: Unauthorized
  *         content:
@@ -282,22 +286,28 @@ router.get('/schedules', authMiddleware, async (req, res) => {
  *                   type: string
  *                   example: Unauthorized
  */
-router.delete('/schedule/:scheduleId', authMiddleware, async (req, res) => {
-    const { scheduleId } = req.params;
-    logger.info(`Received DELETE /schedule/${scheduleId} request`);
+router.delete('/schedule', authMiddleware, async (req, res) => {
+    const { scheduleIds } = req.body;
+    logger.info(`Received DELETE /schedule request for IDs: ${scheduleIds}`);
+
+    if (!Array.isArray(scheduleIds)) {
+        return res.status(400).json({ error: 'scheduleIds must be an array' });
+    }
 
     try {
-        const success = await cancelJob(scheduleId);
+        const results = await Promise.all(scheduleIds.map(scheduleId => cancelJob(scheduleId)));
+        const success = results.every(result => result === true);
+
         if (!success) {
-            logger.warn(`Job ${scheduleId} not found for cancellation`);
-            return res.status(404).json({ error: 'Job not found' });
+            logger.warn(`Some jobs were not found for cancellation`);
+            return res.status(404).json({ error: 'Some jobs were not found' });
         }
 
-        logger.info(`Job ${scheduleId} cancelled successfully`);
-        res.status(200).json({ message: 'Job cancelled successfully' });
+        logger.info(`Jobs cancelled successfully`);
+        res.status(200).json({ message: 'Jobs cancelled successfully' });
     } catch (error) {
-        logger.error(`Error cancelling job ${scheduleId}: ${error.message}`);
-        res.status(500).json({ error: 'Error cancelling job' });
+        logger.error(`Error cancelling jobs: ${error.message}`);
+        res.status(500).json({ error: 'Error cancelling jobs' });
     }
 });
 
@@ -561,7 +571,7 @@ router.get('/report', authMiddleware, async (req, res) => {
  *                   type: string
  *                   example: "Error message"
  */
-router.post('/schedule/bulk', async (req, res) => {
+router.post('/schedule/bulk', authMiddleware, async (req, res) => {
     try {
         const scheduleData = req.body;
 
