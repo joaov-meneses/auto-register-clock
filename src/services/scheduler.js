@@ -157,6 +157,7 @@ function generateDailySchedule(date, dailyWorkingHours, enableRandomTimes) {
             const firstEntryMinute = Math.floor(Math.random() * 30);
 
             const firstEntry = new Date(`${dateStr}T${String(firstEntryHour).padStart(2, '0')}:${String(firstEntryMinute).padStart(2, '0')}:00`);
+            firstEntry.setHours(firstEntry.getHours() + 3);
 
             const firstPeriodMinutes = Math.floor(targetTotalMinutes * 0.4);
             const firstExit = new Date(firstEntry.getTime() + firstPeriodMinutes * 60000);
@@ -187,9 +188,13 @@ function generateDailySchedule(date, dailyWorkingHours, enableRandomTimes) {
 
 function generateDefaultSchedule(dateStr) {
     const firstEntry = new Date(`${dateStr}T09:00:00`);
+    firstEntry.setHours(firstEntry.getHours() + 3);
     const firstExit = new Date(`${dateStr}T12:00:00`);
+    firstExit.setHours(firstExit.getHours() + 3);
     const secondEntry = new Date(`${dateStr}T13:00:00`);
+    secondEntry.setHours(secondEntry.getHours() + 3);
     const secondExit = new Date(`${dateStr}T18:00:00`);
+    secondExit.setHours(secondExit.getHours() + 3);
 
     return [firstEntry, firstExit, secondEntry, secondExit];
 }
