@@ -4,7 +4,7 @@ require('dotenv').config();
 
 async function openBrowser() {
     const browser = await puppeteer.launch({
-        headless: true,
+        headless: false,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
     logger.info('Browser launched');
@@ -29,16 +29,18 @@ async function openLgPage(browser) {
     await page.type('input[name="Senha"]', process.env.LG_PASSWORD);
     logger.info('Typed password');
 
-    await page.waitForSelector('button[class="login__botao-continuar btn btn-primary btn-block mt-4"]');
-    await page.click('button[class="login__botao-continuar btn btn-primary btn-block mt-4"]');
+    await page.waitForSelector('#form0 > div.login__operacoes > p > button');
+    await page.click('#form0 > div.login__operacoes > p > button');
     logger.info('Clicked continue');
 
-    await page.waitForNavigation({ waitUntil: 'networkidle0' });
+    //await page.waitForNavigation({ waitUntil: 'networkidle0' });
 
     return page;
 }
 
 async function registerPonto(lgPage) {
+    await new Promise(resolve => setTimeout(resolve, 10000));
+
     const { iframe } = await openPontoPage(lgPage);
 
     await iframe.waitForSelector('#bodyApp > div > div > div > div > div > div.marcacao-ponto-root.ng-scope > div > div.ponto > div.margin-top-15.justify-center-content.display-flex.ng-scope > label > span');
@@ -58,11 +60,11 @@ async function registerPonto(lgPage) {
 
 async function openPontoPage(lgPage) {
     await lgPage.goto('https://prd-aa1.lg.com.br/Autoatendimento/index.html#/funcao?id=1726&uid=-1457659511&tipo=0');
-    await lgPage.waitForNavigation({ waitUntil: 'networkidle0' });
 
     const iframeElement = await lgPage.waitForSelector('iframe');
     const iframe = await iframeElement.contentFrame();
-    await iframe.waitForNavigation({ waitUntil: 'networkidle0' });
+
+    await new Promise(resolve => setTimeout(resolve, 5000));
 
     logger.info('Navigated to ponto page');
     const pontoPage = lgPage;
