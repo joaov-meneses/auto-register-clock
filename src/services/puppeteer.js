@@ -17,9 +17,15 @@ async function openLgPage(browser) {
     await page.goto('https://login.lg.com.br/login/kainos');
     logger.info('Navigated to login page');
 
-    await page.waitForSelector('button[data-id="aceitar-cookies"]');
-    await page.click('button[data-id="aceitar-cookies"]');
-    logger.info('Accepted cookies');
+    try {
+
+        await page.waitForSelector('button[data-id="aceitar-cookies"]');
+        await page.click('button[data-id="aceitar-cookies"]');
+        logger.info('Accepted cookies');
+
+    } catch (error) {
+        logger.warn('No cookies acceptance button found');
+    }
 
     await page.type('input[name="Login"]', process.env.LG_USERNAME);
     await page.click('span[class="login__botao-pronto"]');
