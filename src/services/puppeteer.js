@@ -33,8 +33,6 @@ async function openLgPage(browser) {
     await page.click('#form0 > div.login__operacoes > p > button');
     logger.info('Clicked continue');
 
-    //await page.waitForNavigation({ waitUntil: 'networkidle0' });
-
     return page;
 }
 
