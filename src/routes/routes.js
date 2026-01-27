@@ -71,7 +71,6 @@ router.post('/clock', authMiddleware, async (req, res) => {
             }
         }
 
-        await lgPage.close();
         await browser.close();
         logger.info('Clock page closed');
 
