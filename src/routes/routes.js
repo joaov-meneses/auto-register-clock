@@ -67,7 +67,7 @@ router.post('/clock', authMiddleware, async (req, res) => {
                 break;
             } catch (error) {
                 lastError = error;
-                logger.warn(`Retry ${attempt}/${maxAttempts} failed for schedule ${scheduleInfo.scheduleId}: ${error.message}`);
+                logger.warn(`Retry ${attempt}/${maxAttempts} failed for POST /clock request: ${error.message}`);
             }
         }
 
