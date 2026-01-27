@@ -27,7 +27,7 @@ async function openLgPage(browser) {
         logger.warn('No cookies acceptance button found');
     }
 
-    await page.type('input[name="Login"]', process.env.LG_USERNAME);
+    await page.type('input[id="Login"]', process.env.LG_USERNAME);
     await page.click('span[class="login__botao-pronto"]');
     logger.info('Typed login');
 
