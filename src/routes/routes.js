@@ -54,8 +54,23 @@ router.post('/clock', authMiddleware, async (req, res) => {
     logger.info('Received POST /clock request');
     const browser = await openBrowser();
     try {
-        const lgPage = await openLgPage(browser);
-        await registerPonto(lgPage);
+        const maxAttempts = 5;
+        let attempt = 0;
+        let lastError = null;
+
+        while (attempt < maxAttempts) {
+            try {
+                attempt += 1;
+                const lgPage = await openLgPage(browser);
+                await registerPonto(lgPage);
+                lastError = null;
+                break;
+            } catch (error) {
+                lastError = error;
+                logger.warn(`Retry ${attempt}/${maxAttempts} failed for schedule ${scheduleInfo.scheduleId}: ${error.message}`);
+            }
+        }
+
         await lgPage.close();
         await browser.close();
         logger.info('Clock page closed');
