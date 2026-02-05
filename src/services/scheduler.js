@@ -28,7 +28,15 @@ function formatDateToBR(date) {
 async function getActiveSchedules() {
     const schedules = [];
     for (const [scheduleId, job] of scheduledJobs.entries()) {
+        if (!job) {
+            logger.warn(`Scheduled job is null for scheduleId: ${scheduleId}`);
+            continue;
+        }
         const nextInvocation = job.nextInvocation();
+        if (!nextInvocation) {
+            logger.warn(`No nextInvocation for scheduleId: ${scheduleId}`);
+            continue;
+        }
         schedules.push({
             scheduleId,
             formattedBrDate: formatDateToBR(nextInvocation),
@@ -46,8 +54,12 @@ async function loadScheduledJobs() {
 
         for (const scheduleInfo of schedules) {
             const job = await runClockSchedule(scheduleInfo);
-            scheduledJobs.set(scheduleInfo.scheduleId, job);
-            logger.info(`Loaded scheduled job: ${scheduleInfo.scheduleId} for ${scheduleInfo.scheduledDate}`);
+            if (job) {
+                scheduledJobs.set(scheduleInfo.scheduleId, job);
+                logger.info(`Loaded scheduled job: ${scheduleInfo.scheduleId} for ${scheduleInfo.scheduledDate}`);
+            } else {
+                logger.warn(`Skipped loading job (null) for scheduleId: ${scheduleInfo.scheduleId}`);
+            }
         }
     } catch (error) {
         logger.error(`Error loading scheduled jobs: ${error.message}`);
@@ -83,6 +95,18 @@ async function scheduleJob(scheduledDate, scheduleId) {
 async function runClockSchedule(scheduleInfo) {
     return schedule.scheduleJob(scheduleInfo.scheduledDate, async () => {
         logger.info(`Executing scheduled job: ${scheduleInfo.scheduleId}`);
+        try {
+            const collection = await getCollection('schedules');
+            const existingSchedule = await collection.findOne({ scheduleId: scheduleInfo.scheduleId });
+            if (!existingSchedule) {
+                logger.warn(`Schedule not found in DB, skipping execution: ${scheduleInfo.scheduleId}`);
+                await cancelJob(scheduleInfo.scheduleId);
+                return;
+            }
+        } catch (error) {
+            logger.error(`Error checking schedule in DB: ${error.message}`);
+            throw error;
+        }
         const browser = await openBrowser();
         try {
             const maxAttempts = 5;

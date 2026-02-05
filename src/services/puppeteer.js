@@ -5,9 +5,19 @@ require('dotenv').config();
 
 puppeteer.use(StealthPlugin());
 
+function attachPageDiagnostics(page) {
+    page.on('requestfailed', request => {
+        const failure = request.failure();
+        logger.error(`Request failed: ${request.method()} ${request.url()} ${failure ? failure.errorText : 'unknown error'}`);
+    });
+    page.on('pageerror', error => {
+        logger.error(`Page error: ${error.message}`);
+    });
+}
+
 async function openBrowser() {
     const browser = await puppeteer.launch({
-        headless: true,
+        headless: false,
         args: [
             '--no-sandbox',
             '--disable-setuid-sandbox',
@@ -20,6 +30,7 @@ async function openBrowser() {
 
 async function openLgPage(browser) {
     const page = await browser.newPage();
+    attachPageDiagnostics(page);
 
     await page.goto('https://login.lg.com.br/login/kainos');
     logger.info('Navigated to login page');
@@ -43,10 +54,19 @@ async function openLgPage(browser) {
     logger.info('Typed password');
 
     await page.waitForSelector('#form0 > div.login__operacoes > p > button');
-    await page.click('#form0 > div.login__operacoes > p > button');
+    await Promise.all([
+        page.waitForNavigation({ waitUntil: 'networkidle2' }),
+        page.click('#form0 > div.login__operacoes > p > button')
+    ]);
     logger.info('Clicked continue');
 
-    return page;
+    const pages = await browser.pages();
+    const activePage = pages[pages.length - 1] || page;
+    if (activePage !== page) {
+        attachPageDiagnostics(activePage);
+        logger.info('Switched to new page after login');
+    }
+    return activePage;
 }
 
 async function registerPonto(lgPage) {
@@ -70,7 +90,7 @@ async function registerPonto(lgPage) {
 }
 
 async function openPontoPage(lgPage) {
-    await lgPage.goto('https://prd-aa1.lg.com.br/Autoatendimento/index.html#/funcao?id=1726&uid=-1457659511&tipo=0');
+    await lgPage.goto('https://prd-aa1.lg.com.br/Autoatendimento/index.html#/funcao?id=1726&uid=-1457659511&tipo=0', { waitUntil: 'networkidle2' });
 
     const iframeElement = await lgPage.waitForSelector('iframe');
     const iframe = await iframeElement.contentFrame();
