@@ -478,7 +478,7 @@ router.get('/report', authMiddleware, async (req, res) => {
 
     try {
         const { report, reportText } = await generateReport(startDate, endDate);
-        if (sendTelegram) {
+        if (sendTelegram || sendTelegram == true) {
             telegramService.sendMessage(reportText);
         }
         res.status(200).json(report);
