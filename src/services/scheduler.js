@@ -6,6 +6,7 @@ const { v4: uuidv4 } = require('uuid');
 const telegramService = require('../services/telegram');
 
 const scheduledJobs = new Map();
+let noSchedulesMessageSent = false;
 
 function convertToBrasiliaTime(date) {
     return new Date(date.getTime() + (3 * 60 * 60 * 1000));
@@ -84,6 +85,7 @@ async function scheduleJob(scheduledDate, scheduleId) {
         const job = await runClockSchedule(scheduleInfo);
 
         scheduledJobs.set(scheduleId, job);
+        noSchedulesMessageSent = false;
         logger.info(`Scheduled job created: ${scheduleId} for ${scheduleInfo.formattedBrDate}`);
         return job;
     } catch (error) {
@@ -154,11 +156,27 @@ async function cancelJob(scheduleId) {
             await collection.deleteOne({ scheduleId });
 
             logger.info(`Scheduled job cancelled: ${scheduleId}`);
+
+            await notifyWhenNoSchedulesRemain(collection);
         }
         return true;
     } catch (error) {
         logger.error(`Error cancelling job: ${error.message}`);
         throw error;
+    }
+}
+
+async function notifyWhenNoSchedulesRemain(collection) {
+    const remainingSchedules = await collection.countDocuments({});
+    if (scheduledJobs.size > 0 || remainingSchedules > 0 || noSchedulesMessageSent) {
+        return;
+    }
+
+    noSchedulesMessageSent = true;
+    try {
+        await telegramService.sendMessage('Nao ha mais agendamentos para executar');
+    } catch (error) {
+        logger.error(`Error sending no schedules remaining message: ${error.message}`);
     }
 }
 
