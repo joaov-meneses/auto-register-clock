@@ -92,6 +92,7 @@ async function scheduleJob(scheduledDate, scheduleId) {
         logger.error(`Error scheduling job: ${error.message}`);
         throw error;
     }
+    
 }
 
 async function runClockSchedule(scheduleInfo) {
