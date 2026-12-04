@@ -2,6 +2,7 @@ const puppeteer = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const { setTimeout: delay } = require('node:timers/promises');
 const logger = require('../config/logger');
+const { readClockRecords } = require('./clock-records');
 require('dotenv').config();
 
 puppeteer.use(StealthPlugin());
@@ -21,7 +22,8 @@ const clockPanel = '#bodyApp .marcacao-ponto-root .ponto';
 const clockCheckbox = `${clockPanel} .margin-top-15 label > span`;
 const clockButton = `${clockPanel} > button`;
 const activeDialog = '#bodyApp .sweet-alert.showSweetAlert.visible';
-const confirmButton = `${activeDialog} .sa-button-container button.confirm`;
+const confirmButton = `${activeDialog} .sa-button-container button.confirm, ${activeDialog} .sa-button-container > div > button`;
+const clockDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 function attachPageDiagnostics(page) {
     page.on('requestfailed', request => {
@@ -59,16 +61,30 @@ async function runStep(name, action) {
 }
 
 async function actionable(frame, selector, timeout = stepTimeout) {
-    const ready = await frame.waitForFunction(css => {
-        const elements = document.querySelectorAll(css);
-        if (elements.length !== 1) return false;
-        const element = elements[0];
-        const bounds = element.getBoundingClientRect();
-        return bounds.width > 0 && bounds.height > 0 &&
-            getComputedStyle(element).visibility === 'visible' &&
-            !element.matches(':disabled, [aria-disabled="true"]');
+    const element = await waitForActionable(frame, selector, timeout);
+    await element.dispose();
+}
+
+async function waitForActionable(frame, selector, timeout = stepTimeout) {
+    const handle = await frame.waitForFunction(css => {
+        const elements = [...document.querySelectorAll(css)].filter(element => {
+            const bounds = element.getBoundingClientRect();
+            return bounds.width > 0 && bounds.height > 0 &&
+                getComputedStyle(element).visibility === 'visible' &&
+                !element.matches(':disabled, [aria-disabled="true"]');
+        });
+        return elements.length === 1 ? elements[0] : false;
     }, { timeout }, selector);
-    await ready.dispose();
+    return handle.asElement();
+}
+
+async function clickActionable(frame, selector, timeout) {
+    const element = await waitForActionable(frame, selector, timeout);
+    try {
+        await element.click();
+    } finally {
+        await element.dispose();
+    }
 }
 
 function assertLoginOrigin(page) {
@@ -181,33 +197,56 @@ async function preparePonto(lgPage) {
     return frame;
 }
 
-async function readDialog(frame, selector) {
-    const dialog = await frame.waitForSelector(selector, { visible: true, timeout: stepTimeout });
+async function readDialog(frame, previousText) {
+    const dialog = await frame.waitForFunction((selector, previous) => {
+        const element = document.querySelector(selector);
+        const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible' && getComputedStyle(node).display !== 'none';
+        if (!visible(element)) return false;
+
+        const text = [...element.querySelectorAll('h2, p')].filter(visible).map(node => node.textContent.trim()).join(' ').trim();
+        const error = Boolean(visible(element.querySelector('.sa-icon.sa-error')));
+        const warning = Boolean(visible(element.querySelector('.sa-icon.sa-warning')));
+        const success = Boolean(visible(element.querySelector('.sa-icon.sa-success')));
+        if (text === previous || (!error && !warning && !success && (!text || /^(?:aguarde|processando|registrando|carregando)\b/i.test(text)))) return false;
+
+        const buttons = [...element.querySelectorAll('button')].filter(visible);
+        const hasCancel = buttons.some(button => /^cancelar$/i.test(button.textContent.trim()));
+        const markAction = buttons.some(button => /^marcar ponto$/i.test(button.textContent.trim()));
+        return { text, error, warning, success, hasCancel, markAction };
+    }, { timeout: stepTimeout }, activeDialog, previousText);
     try {
-        return await dialog.evaluate(element => {
-            const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible' && getComputedStyle(node).display !== 'none';
-            const text = [...element.querySelectorAll('h2, p')].map(node => node.textContent.trim()).join(' ');
-            return {
-                text,
-                error: Boolean(visible(element.querySelector('.sa-icon.sa-error'))),
-                warning: Boolean(visible(element.querySelector('.sa-icon.sa-warning'))),
-                success: Boolean(visible(element.querySelector('.sa-icon.sa-success')))
-            };
-        });
+        return await dialog.jsonValue();
     } finally {
         await dialog.dispose();
     }
 }
 
-async function waitForNextDialog(frame, previousText) {
-    const changed = await frame.waitForFunction((selector, text) => {
-        const current = document.querySelector(selector);
-        if (!current) return false;
-        const nextText = [...current.querySelectorAll('h2, p')].map(node => node.textContent.trim()).join(' ').trim();
-        return nextText && nextText !== text.trim();
-    }, { timeout: stepTimeout }, activeDialog, previousText);
-    await changed.dispose();
-    return readDialog(frame, activeDialog);
+async function readRecordsInNewPage(lgPage, date) {
+    const reportPage = await lgPage.browserContext().newPage();
+    try {
+        return await readClockRecords(reportPage, date);
+    } finally {
+        await reportPage.close().catch(() => {});
+    }
+}
+
+function hasNewRecord(before, after) {
+    // Two distinct clock events can share the same timestamp.
+    const remaining = [...after];
+    for (const record of before) {
+        const index = remaining.indexOf(record);
+        if (index === -1) return false;
+        remaining.splice(index, 1);
+    }
+    return remaining.length === 1 && before.every(record => Date.parse(record) <= Date.parse(remaining[0]));
+}
+
+function rejectionReason(text) {
+    if (/\bip\b|endere[cç]o de rede/i.test(text)) return 'A LG recusou a batida por restrição de IP';
+    if (/localiza|geolocaliza|permiss[aã]o/i.test(text)) return 'A LG recusou a batida por localização ou permissão';
+    if (/duplicad|já.{0,16}registrad|anteriormente/i.test(text)) return 'A LG informou que o ponto já consta no espelho';
+    if (/hor[aá]rio|intervalo/i.test(text)) return 'A LG recusou a batida por horário ou intervalo';
+    return 'A LG exibiu um erro ao registrar o ponto';
 }
 
 async function registerPonto(lgPage) {
@@ -215,28 +254,54 @@ async function registerPonto(lgPage) {
     await runStep('Selecionar a opção de ponto', () => frame.click(clockCheckbox));
     await runStep('Aguardar o botão de ponto', () => actionable(frame, clockButton));
 
+    const date = clockDate.format(new Date());
+    const before = process.env.CONTRACT_ID ? await readRecordsInNewPage(lgPage, date).catch(() => {
+        logger.warn('Espelho de ponto indisponível antes do envio');
+        return null;
+    }) : null;
+    let phase = 'enviar a batida';
     try {
-        // A partir daqui, uma falha de resposta não prova que a LG descartou o clique.
-        await frame.click(clockButton);
-        let dialog = await readDialog(frame, activeDialog);
-        if (dialog.warning && /(?:confirm|deseja|tem certeza).*(?:ponto|marcaç|registro)/i.test(dialog.text)) {
-            await actionable(frame, confirmButton);
-            await frame.click(confirmButton);
-            dialog = await waitForNextDialog(frame, dialog.text);
+        // Depois do clique, perder a resposta não prova que a LG descartou o registro.
+        await clickActionable(frame, clockButton);
+        logger.info('Registro enviado pela tela de ponto');
+        phase = 'aguardar a resposta da LG';
+        let dialog = await readDialog(frame);
+        const asksForConfirmation = /(?:confirm|deseja|tem certeza).*(?:ponto|marc|registr)/i.test(dialog.text);
+        if (!dialog.error && asksForConfirmation && (dialog.warning || dialog.hasCancel || dialog.markAction)) {
+            phase = 'confirmar o registro solicitado pela LG';
+            await clickActionable(frame, confirmButton);
+            phase = 'aguardar o resultado da confirmação';
+            dialog = await readDialog(frame, dialog.text);
         }
         const negativeText = /\b(?:não|erro|falha|inválid[oa]|rejeitad[oa]|duplicad[oa]|anteriormente)\b|já.{0,16}registrad/i.test(dialog.text);
         const positiveText = /(?:ponto|marcaç|registro).*(?:sucesso|registrad[oa]|realizad[oa])/i.test(dialog.text);
-        if (dialog.error || dialog.warning || negativeText || !(dialog.success || positiveText)) {
+        if (dialog.error || negativeText) {
+            const error = new Error(rejectionReason(dialog.text));
+            error.code = 'CLOCK_SUBMISSION_REJECTED';
+            throw error;
+        }
+        if (dialog.warning || !(dialog.success || positiveText)) {
             throw new Error('A LG não exibiu uma confirmação inequívoca da batida');
         }
     } catch (cause) {
-        const error = new Error('A batida pode ter sido enviada, mas a LG não confirmou. Confira o espelho de ponto antes de repetir.', { cause });
+        if (cause?.code === 'CLOCK_SUBMISSION_REJECTED') throw cause;
+        if (before && date === clockDate.format(new Date())) {
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const after = await readRecordsInNewPage(lgPage, date).catch(() => null);
+                if (after && hasNewRecord(before, after)) {
+                    logger.info('Batida confirmada pelo espelho de ponto da LG');
+                    return;
+                }
+                if (attempt === 0) await delay(1500);
+            }
+        }
+        const error = new Error(`A LG não confirmou a batida ao ${phase}. Confira o espelho de ponto antes de repetir.`, { cause });
         error.code = 'CLOCK_SUBMISSION_UNCERTAIN';
         throw error;
     }
 
     logger.info('Confirmed ponto');
-    await frame.click(confirmButton).catch(() => logger.warn('Could not close the clock confirmation dialog'));
+    await clickActionable(frame, confirmButton, 2000).catch(() => logger.warn('Could not close the clock confirmation dialog'));
 }
 
 async function verifyPonto(lgPage) {

@@ -97,19 +97,14 @@ async function scheduleJob(scheduledDate, scheduleId) {
 async function runClockSchedule(scheduleInfo) {
     return schedule.scheduleJob(scheduleInfo.scheduledDate, async () => {
         logger.info(`Executing scheduled job: ${scheduleInfo.scheduleId}`);
+        let notification;
         try {
             const collection = await getCollection('schedules');
             const existingSchedule = await collection.findOne({ scheduleId: scheduleInfo.scheduleId });
             if (!existingSchedule) {
                 logger.warn(`Schedule not found in DB, skipping execution: ${scheduleInfo.scheduleId}`);
-                await cancelJob(scheduleInfo.scheduleId);
                 return;
             }
-        } catch (error) {
-            logger.error(`Error checking schedule in DB: ${error.message}`);
-            throw error;
-        }
-        try {
             const maxAttempts = 5;
             for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 let browser;
@@ -119,7 +114,7 @@ async function runClockSchedule(scheduleInfo) {
                     await registerPonto(lgPage);
                     break;
                 } catch (error) {
-                    if (attempt === maxAttempts || error?.code === 'CLOCK_SUBMISSION_UNCERTAIN' || error?.code === 'CLOCK_AUTH_UNCONFIRMED') {
+                    if (attempt === maxAttempts || error?.code === 'CLOCK_SUBMISSION_UNCERTAIN' || error?.code === 'CLOCK_SUBMISSION_REJECTED' || error?.code === 'CLOCK_AUTH_UNCONFIRMED') {
                         throw error;
                     }
                     logger.warn(`Retry ${attempt}/${maxAttempts} failed for schedule ${scheduleInfo.scheduleId}: ${error?.message ?? 'erro sem detalhes'}`);
@@ -131,14 +126,21 @@ async function runClockSchedule(scheduleInfo) {
                 await new Promise(resolve => setTimeout(resolve, attempt * 1000));
             }
 
-            telegramService.sendMessage(`✅ Ponto registrado com sucesso: ${scheduleInfo.formattedBrDate}`);
+            notification = `✅ Ponto registrado com sucesso: ${scheduleInfo.formattedBrDate}`;
             logger.info(`Scheduled job completed: ${scheduleInfo.scheduleId}`);
         } catch (error) {
             const message = error?.message ?? 'erro sem detalhes';
-            telegramService.sendMessage(`❌ Erro ao registrar ponto: ${message}`);
+            notification = `❌ Erro ao registrar ponto (${scheduleInfo.formattedBrDate}): ${message}`;
             logger.error(`Error executing scheduled job: ${message}`);
         } finally {
-            await cancelJob(scheduleInfo.scheduleId);
+            if (notification) {
+                try {
+                    await telegramService.sendMessage(notification);
+                } catch (error) {
+                    logger.error(`Falha ao enviar o aviso do agendamento ${scheduleInfo.scheduleId}: ${error.message}`);
+                }
+            }
+            await cancelJob(scheduleInfo.scheduleId).catch(() => {}); // cancelJob já registra o erro.
         }
     });
 }

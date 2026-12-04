@@ -478,8 +478,10 @@ router.get('/report', authMiddleware, async (req, res) => {
 
     try {
         const { report, reportText } = await generateReport(startDate, endDate);
-        if (sendTelegram || sendTelegram == true) {
-            telegramService.sendMessage(reportText);
+        if (sendTelegram === 'true' || sendTelegram === true) {
+            await telegramService.sendMessage(reportText, { parseMode: 'MarkdownV2' }).catch(error => {
+                logger.error(`Falha ao enviar o relatório ao Telegram: ${error.message}`);
+            });
         }
         res.status(200).json(report);
     } catch (error) {
