@@ -1,6 +1,7 @@
 const schedule = require('node-schedule');
 const logger = require('../config/logger');
 const { openBrowser, openLgPage, registerPonto } = require('./puppeteer');
+const { canRetryClockAttempt } = require('./clock-submission');
 const { getCollection } = require('./database');
 const { v4: uuidv4 } = require('uuid');
 const telegramService = require('../services/telegram');
@@ -114,7 +115,7 @@ async function runClockSchedule(scheduleInfo) {
                     await registerPonto(lgPage);
                     break;
                 } catch (error) {
-                    if (attempt === maxAttempts || error?.code === 'CLOCK_SUBMISSION_UNCERTAIN' || error?.code === 'CLOCK_SUBMISSION_REJECTED' || error?.code === 'CLOCK_AUTH_UNCONFIRMED') {
+                    if (attempt === maxAttempts || !canRetryClockAttempt(error)) {
                         throw error;
                     }
                     logger.warn(`Retry ${attempt}/${maxAttempts} failed for schedule ${scheduleInfo.scheduleId}: ${error?.message ?? 'erro sem detalhes'}`);

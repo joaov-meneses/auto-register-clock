@@ -3,8 +3,7 @@ const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const { setTimeout: delay } = require('node:timers/promises');
 const logger = require('../config/logger');
 const { readClockRecords } = require('./clock-records');
-const { clickVerified } = require('./clock-click');
-const { getClockDialogButton, waitForClockDialog } = require('./clock-dialog');
+const { useClockService } = require('./clock-submission');
 require('dotenv').config();
 
 puppeteer.use(StealthPlugin());
@@ -21,9 +20,8 @@ const nextButton = 'span.login__botao-pronto';
 const passwordInput = 'input[name="Senha"]';
 const loginButton = '#form0 .login__operacoes button';
 const clockPanel = '#bodyApp .marcacao-ponto-root .ponto';
-const clockCheckbox = `${clockPanel} .margin-top-15 label > span`;
-const clockButton = `${clockPanel} > button`;
 const clockDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+let clockInProgress = false;
 
 function attachPageDiagnostics(page) {
     page.on('response', response => {
@@ -169,8 +167,7 @@ async function findClockFrame(page) {
     while (Date.now() < deadline) {
         for (const frame of page.frames()) {
             if (frame === page.mainFrame() || !frame.url().startsWith('https://')) continue;
-            const { hostname } = new URL(frame.url());
-            if (hostname !== 'lg.com.br' && !hostname.endsWith('.lg.com.br')) continue;
+            if (new URL(frame.url()).origin !== 'https://prd-pt1.lg.com.br') continue;
 
             const panel = await frame.$(clockPanel).catch(error => {
                 if (/detached|execution context|Cannot find context/i.test(error.message)) return null;
@@ -186,14 +183,17 @@ async function findClockFrame(page) {
     throw new Error('O formulário de ponto não apareceu em um iframe da LG');
 }
 
-async function preparePonto(lgPage) {
+async function preparePonto(lgPage, contractId) {
     await runStep('Abrir tela de ponto', async () => {
         const response = await lgPage.goto(pontoUrl, { waitUntil: 'domcontentloaded', timeout: stepTimeout });
         if (response && response.status() >= 400) throw new Error(`LG respondeu HTTP ${response.status()}`);
         if (new URL(lgPage.url()).origin !== pontoOrigin) throw new Error('A LG redirecionou para fora do portal de ponto');
     });
     const frame = await runStep('Localizar formulário de ponto', () => findClockFrame(lgPage));
-    await runStep('Localizar a caixa de seleção do ponto', () => actionable(frame, clockCheckbox));
+    await runStep('Validar o contrato e a opção Home Office no formulário', async () => {
+        const ready = await frame.waitForFunction(useClockService, { timeout: stepTimeout }, clockPanel, contractId, false);
+        await ready.dispose();
+    });
     return frame;
 }
 
@@ -217,75 +217,61 @@ function hasNewRecord(before, after) {
     return remaining.length === 1 && before.every(record => Date.parse(record) <= Date.parse(remaining[0]));
 }
 
-function rejectionReason(text) {
-    if (/\bip\b|endere[cç]o de rede/i.test(text)) return 'A LG recusou a batida por restrição de IP';
-    if (/localiza|geolocaliza|permiss[aã]o/i.test(text)) return 'A LG recusou a batida por localização ou permissão';
-    if (/duplicad|já.{0,16}registrad|anteriormente/i.test(text)) return 'A LG informou que o ponto já consta no espelho';
-    if (/hor[aá]rio|intervalo/i.test(text)) return 'A LG recusou a batida por horário ou intervalo';
-    return 'A LG exibiu um erro ao registrar o ponto';
+function clockError(code, message, cause) {
+    const error = new Error(message, { cause });
+    error.code = code;
+    return error;
 }
 
 async function registerPonto(lgPage) {
-    const frame = await preparePonto(lgPage);
-    const date = clockDate.format(new Date());
-    const before = process.env.CONTRACT_ID ? await readRecordsInNewPage(lgPage, date).catch(() => {
-        logger.warn('Espelho de ponto indisponível antes do envio');
-        return null;
-    }) : null;
-    await lgPage.bringToFront();
-    await runStep('Selecionar a opção de ponto', () => clickVerified(frame, timeout => waitForActionable(frame, clockCheckbox, timeout)));
+    if (clockInProgress) throw clockError('CLOCK_BUSY', 'Já existe uma batida do AutoClock em andamento');
+    const contractId = process.env.CONTRACT_ID;
+    if (!contractId) throw clockError('CLOCK_AUTH_UNCONFIRMED', 'Configure CONTRACT_ID para validar o contrato da LG');
 
-    let phase = 'acionar o botão de ponto';
-    let result;
+    clockInProgress = true;
     try {
-        await clickVerified(frame, timeout => waitForActionable(frame, clockButton, timeout));
-        logger.info('Clique recebido pelo botão de ponto da LG');
-        phase = 'aguardar o primeiro diálogo';
-        result = await waitForClockDialog(lgPage, frame);
-        if (result.state === 'confirm') {
-            phase = 'confirmar o registro solicitado pela LG';
-            await clickVerified(result.frame, timeout => getClockDialogButton(result, timeout));
-            logger.info('Clique de confirmação recebido pela LG');
-            phase = 'aguardar o resultado da batida';
-            result = await waitForClockDialog(lgPage, frame, { previous: result.key });
+        const frame = await preparePonto(lgPage, contractId);
+        const date = clockDate.format(new Date());
+        const before = await runStep('Consultar o espelho de ponto antes do envio', () => readRecordsInNewPage(lgPage, date));
+        if (date !== clockDate.format(new Date())) throw new Error('A data mudou antes do envio da batida');
+
+        let result;
+        try {
+            result = await frame.evaluate(useClockService, clockPanel, contractId, true, stepTimeout);
+        } catch (cause) {
+            throw clockError('CLOCK_SUBMISSION_UNCERTAIN', 'A sessão da LG foi interrompida durante o envio. Confira o espelho antes de repetir.', cause);
         }
-        if (result.state === 'rejected') {
-            const error = new Error(rejectionReason(result.text));
-            error.code = 'CLOCK_SUBMISSION_REJECTED';
-            throw error;
+        if (result === false) throw new Error('O formulário ou o contrato da LG mudou antes do envio');
+        if (result?.sessionExpired || result?.status === 401) {
+            throw clockError('CLOCK_AUTH_UNCONFIRMED', 'A LG encerrou a sessão durante a batida. Confira o espelho antes de repetir.');
         }
-        if (result.state !== 'success') {
-            throw new Error('A LG não exibiu uma confirmação inequívoca da batida');
+        if ([400, 403, 422].includes(result?.status)) {
+            throw clockError('CLOCK_SUBMISSION_REJECTED', `A LG recusou o registro de ponto (HTTP ${result.status}).`);
         }
-    } catch (cause) {
-        if (cause?.code === 'CLOCK_SUBMISSION_REJECTED') throw cause;
-        if (cause?.code === 'CLOCK_CLICK_MISSED' && phase === 'acionar o botão de ponto') throw cause;
-        if (before && date === clockDate.format(new Date())) {
-            for (let attempt = 0; attempt < 2; attempt += 1) {
-                const after = await readRecordsInNewPage(lgPage, date).catch(() => null);
-                if (after && hasNewRecord(before, after)) {
-                    logger.info('Batida confirmada pelo espelho de ponto da LG');
-                    return;
-                }
-                if (attempt === 0) await delay(1500);
+        if (!result?.accepted) {
+            throw clockError('CLOCK_SUBMISSION_UNCERTAIN', 'A LG não confirmou o envio da batida. Confira o espelho antes de repetir.');
+        }
+
+        for (const interval of [0, 2000, 4000, 7000]) {
+            if (interval) await delay(interval);
+            const after = await readRecordsInNewPage(lgPage, date).catch(() => null);
+            if (after && hasNewRecord(before, after)) {
+                logger.info('Batida aceita pela API e confirmada pelo espelho de ponto da LG');
+                return;
             }
         }
-        const detail = cause?.code === 'CLOCK_DIALOG_TIMEOUT' ? `${cause.message}. ` : '';
-        const error = new Error(`Etapa: ${phase}. ${detail}Batida sem confirmação. Confira o espelho antes de repetir.`, { cause });
-        error.code = 'CLOCK_SUBMISSION_UNCERTAIN';
-        throw error;
+        throw clockError('CLOCK_SUBMISSION_UNCERTAIN', 'A LG aceitou o envio, mas a batida não apareceu no espelho. Confira antes de repetir.');
+    } finally {
+        clockInProgress = false;
     }
-
-    logger.info('Confirmed ponto');
-    await clickVerified(result.frame, timeout => getClockDialogButton(result, timeout), { timeout: 2000 })
-        .catch(() => logger.warn('Could not close the clock confirmation dialog'));
 }
 
 async function verifyPonto(lgPage) {
-    const frame = await preparePonto(lgPage);
-    const button = await frame.waitForSelector(clockButton, { visible: true, timeout: stepTimeout });
-    await button.dispose();
-    logger.info('Tela de ponto verificada. Nenhum botão de registro foi acionado.');
+    const contractId = process.env.CONTRACT_ID;
+    if (!contractId) throw new Error('Configure CONTRACT_ID para validar o contrato da LG');
+    await preparePonto(lgPage, contractId);
+    await readRecordsInNewPage(lgPage, clockDate.format(new Date()));
+    logger.info('Formulário, contrato e espelho de ponto verificados em modo leitura.');
 }
 
 module.exports = {

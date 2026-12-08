@@ -3,6 +3,7 @@ const router = express.Router();
 const logger = require('../config/logger');
 const authMiddleware = require('../middlewares/auth');
 const { openBrowser, openLgPage, registerPonto } = require('../services/puppeteer');
+const { canRetryClockAttempt } = require('../services/clock-submission');
 const { convertToBrasiliaTime, formatDateToISO, scheduleJob, cancelJob, getActiveSchedules, scheduleBulkJobs } = require('../services/scheduler');
 const { isBRDateFormat, toAmericanFormat, generateReport } = require('../services/report');
 const { v4: uuidv4 } = require('uuid');
@@ -52,33 +53,29 @@ const telegramService = require('../services/telegram');
  */
 router.post('/clock', authMiddleware, async (req, res) => {
     logger.info('Received POST /clock request');
-    const browser = await openBrowser();
+    let browser;
     try {
+        browser = await openBrowser();
         const maxAttempts = 5;
-        let attempt = 0;
-        let lastError = null;
-
-        while (attempt < maxAttempts) {
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            let lgPage;
             try {
-                attempt += 1;
-                const lgPage = await openLgPage(browser);
+                lgPage = await openLgPage(browser);
                 await registerPonto(lgPage);
-                lastError = null;
                 break;
             } catch (error) {
-                lastError = error;
+                if (attempt === maxAttempts || !canRetryClockAttempt(error)) throw error;
                 logger.warn(`Retry ${attempt}/${maxAttempts} failed for POST /clock request: ${error.message}`);
+            } finally {
+                await lgPage?.close().catch(() => {});
             }
         }
-
-        await browser.close();
-        logger.info('Clock page closed');
-
         res.status(200).json({ message: 'Clock-in registered successfully' });
     } catch (error) {
-        await browser.close();
         logger.error(`Error on POST /clock: ${error.message}`);
         res.status(500).json({ error: 'Error registering clock-in' });
+    } finally {
+        await browser?.close().catch(error => logger.warn(`Could not close browser: ${error.message}`));
     }
 });
 
