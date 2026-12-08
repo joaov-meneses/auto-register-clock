@@ -3,6 +3,8 @@ const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const { setTimeout: delay } = require('node:timers/promises');
 const logger = require('../config/logger');
 const { readClockRecords } = require('./clock-records');
+const { clickVerified } = require('./clock-click');
+const { getClockDialogButton, waitForClockDialog } = require('./clock-dialog');
 require('dotenv').config();
 
 puppeteer.use(StealthPlugin());
@@ -21,11 +23,18 @@ const loginButton = '#form0 .login__operacoes button';
 const clockPanel = '#bodyApp .marcacao-ponto-root .ponto';
 const clockCheckbox = `${clockPanel} .margin-top-15 label > span`;
 const clockButton = `${clockPanel} > button`;
-const activeDialog = '#bodyApp .sweet-alert.showSweetAlert.visible';
-const confirmButton = `${activeDialog} .sa-button-container button.confirm, ${activeDialog} .sa-button-container > div > button`;
 const clockDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 function attachPageDiagnostics(page) {
+    page.on('response', response => {
+        const request = response.request();
+        if (request.method() !== 'POST') return;
+
+        const url = new URL(response.url());
+        if (url.hostname === 'prd-pt1.lg.com.br' && /\/api\/Marcacao\//i.test(url.pathname)) {
+            logger.info(`API de marcação da LG respondeu HTTP ${response.status()}`);
+        }
+    });
     page.on('requestfailed', request => {
         const failure = request.failure()?.errorText;
         if (failure === 'net::ERR_ABORTED') return;
@@ -76,15 +85,6 @@ async function waitForActionable(frame, selector, timeout = stepTimeout) {
         return elements.length === 1 ? elements[0] : false;
     }, { timeout }, selector);
     return handle.asElement();
-}
-
-async function clickActionable(frame, selector, timeout) {
-    const element = await waitForActionable(frame, selector, timeout);
-    try {
-        await element.click();
-    } finally {
-        await element.dispose();
-    }
 }
 
 function assertLoginOrigin(page) {
@@ -197,30 +197,6 @@ async function preparePonto(lgPage) {
     return frame;
 }
 
-async function readDialog(frame, previousText) {
-    const dialog = await frame.waitForFunction((selector, previous) => {
-        const element = document.querySelector(selector);
-        const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible' && getComputedStyle(node).display !== 'none';
-        if (!visible(element)) return false;
-
-        const text = [...element.querySelectorAll('h2, p')].filter(visible).map(node => node.textContent.trim()).join(' ').trim();
-        const error = Boolean(visible(element.querySelector('.sa-icon.sa-error')));
-        const warning = Boolean(visible(element.querySelector('.sa-icon.sa-warning')));
-        const success = Boolean(visible(element.querySelector('.sa-icon.sa-success')));
-        if (text === previous || (!error && !warning && !success && (!text || /^(?:aguarde|processando|registrando|carregando)\b/i.test(text)))) return false;
-
-        const buttons = [...element.querySelectorAll('button')].filter(visible);
-        const hasCancel = buttons.some(button => /^cancelar$/i.test(button.textContent.trim()));
-        const markAction = buttons.some(button => /^marcar ponto$/i.test(button.textContent.trim()));
-        return { text, error, warning, success, hasCancel, markAction };
-    }, { timeout: stepTimeout }, activeDialog, previousText);
-    try {
-        return await dialog.jsonValue();
-    } finally {
-        await dialog.dispose();
-    }
-}
-
 async function readRecordsInNewPage(lgPage, date) {
     const reportPage = await lgPage.browserContext().newPage();
     try {
@@ -251,40 +227,39 @@ function rejectionReason(text) {
 
 async function registerPonto(lgPage) {
     const frame = await preparePonto(lgPage);
-    await runStep('Selecionar a opção de ponto', () => frame.click(clockCheckbox));
-    await runStep('Aguardar o botão de ponto', () => actionable(frame, clockButton));
-
     const date = clockDate.format(new Date());
     const before = process.env.CONTRACT_ID ? await readRecordsInNewPage(lgPage, date).catch(() => {
         logger.warn('Espelho de ponto indisponível antes do envio');
         return null;
     }) : null;
-    let phase = 'enviar a batida';
+    await lgPage.bringToFront();
+    await runStep('Selecionar a opção de ponto', () => clickVerified(frame, timeout => waitForActionable(frame, clockCheckbox, timeout)));
+
+    let phase = 'acionar o botão de ponto';
+    let result;
     try {
-        // Depois do clique, perder a resposta não prova que a LG descartou o registro.
-        await clickActionable(frame, clockButton);
-        logger.info('Registro enviado pela tela de ponto');
-        phase = 'aguardar a resposta da LG';
-        let dialog = await readDialog(frame);
-        const asksForConfirmation = /(?:confirm|deseja|tem certeza).*(?:ponto|marc|registr)/i.test(dialog.text);
-        if (!dialog.error && asksForConfirmation && (dialog.warning || dialog.hasCancel || dialog.markAction)) {
+        await clickVerified(frame, timeout => waitForActionable(frame, clockButton, timeout));
+        logger.info('Clique recebido pelo botão de ponto da LG');
+        phase = 'aguardar o primeiro diálogo';
+        result = await waitForClockDialog(lgPage, frame);
+        if (result.state === 'confirm') {
             phase = 'confirmar o registro solicitado pela LG';
-            await clickActionable(frame, confirmButton);
-            phase = 'aguardar o resultado da confirmação';
-            dialog = await readDialog(frame, dialog.text);
+            await clickVerified(result.frame, timeout => getClockDialogButton(result, timeout));
+            logger.info('Clique de confirmação recebido pela LG');
+            phase = 'aguardar o resultado da batida';
+            result = await waitForClockDialog(lgPage, frame, { previous: result.key });
         }
-        const negativeText = /\b(?:não|erro|falha|inválid[oa]|rejeitad[oa]|duplicad[oa]|anteriormente)\b|já.{0,16}registrad/i.test(dialog.text);
-        const positiveText = /(?:ponto|marcaç|registro).*(?:sucesso|registrad[oa]|realizad[oa])/i.test(dialog.text);
-        if (dialog.error || negativeText) {
-            const error = new Error(rejectionReason(dialog.text));
+        if (result.state === 'rejected') {
+            const error = new Error(rejectionReason(result.text));
             error.code = 'CLOCK_SUBMISSION_REJECTED';
             throw error;
         }
-        if (dialog.warning || !(dialog.success || positiveText)) {
+        if (result.state !== 'success') {
             throw new Error('A LG não exibiu uma confirmação inequívoca da batida');
         }
     } catch (cause) {
         if (cause?.code === 'CLOCK_SUBMISSION_REJECTED') throw cause;
+        if (cause?.code === 'CLOCK_CLICK_MISSED' && phase === 'acionar o botão de ponto') throw cause;
         if (before && date === clockDate.format(new Date())) {
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const after = await readRecordsInNewPage(lgPage, date).catch(() => null);
@@ -295,13 +270,15 @@ async function registerPonto(lgPage) {
                 if (attempt === 0) await delay(1500);
             }
         }
-        const error = new Error(`A LG não confirmou a batida ao ${phase}. Confira o espelho de ponto antes de repetir.`, { cause });
+        const detail = cause?.code === 'CLOCK_DIALOG_TIMEOUT' ? `${cause.message}. ` : '';
+        const error = new Error(`Etapa: ${phase}. ${detail}Batida sem confirmação. Confira o espelho antes de repetir.`, { cause });
         error.code = 'CLOCK_SUBMISSION_UNCERTAIN';
         throw error;
     }
 
     logger.info('Confirmed ponto');
-    await clickActionable(frame, confirmButton, 2000).catch(() => logger.warn('Could not close the clock confirmation dialog'));
+    await clickVerified(result.frame, timeout => getClockDialogButton(result, timeout), { timeout: 2000 })
+        .catch(() => logger.warn('Could not close the clock confirmation dialog'));
 }
 
 async function verifyPonto(lgPage) {
